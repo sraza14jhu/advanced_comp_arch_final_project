@@ -1,0 +1,91 @@
+let's think about a 9x9 image with a pixel in the middle at (5, 5)
+
+the rgb value at (3,3) gets multiplied by kernel[0][0] (kernel[-2][-2]). the rgb value at (row 3, col 4) gets multiplied by kernel[0][1] etc
+the rgb values are also separated by a byte each. so r is the first byte, g is the next byte, then b is the last byte. Then you move to the next pixel.
+
+so data looks like this:
+
+data													
+pixel													
+0			1			2			3			4	
+0	1	2	3	4	5	6	7	8	9	10	11	12	13
+r	g	b	r	g	b	r	g	b	r	g	b	r	g
+
+
+
+filter is 5x5
+r is 2
+length of data = sizeof data / sizeof(int);
+but how do we get the length of each row?
+int grid_row, grid_col, i;
+
+for (j = 0; j < width*height*3; j += 3)
+{
+	col = (j / 3) % width;
+	row = (j / 3) / width;
+
+	output_pixel_r = 0;
+	output_pixel_g = 0;
+	output_pixel_b = 0;
+	i = 0;
+	for y = 0; y <= 2*r; y++
+	{
+		for x = 0; x <= 2*r; x++
+		{
+			check:
+			grid_col = col + x - r;
+			grid_row = row + y - r;
+			if grid_col < 0, then use grid_col = 0
+			if grid_col > width-1, then use grid_col = width-1
+			if grid_row < 0, then use grid_row = 0
+			if grid_row > height-1, then use grid_row = height-1
+			
+			idx = (width * grid_row) + grid_col
+			output_pixel_r += kernel[i]*data[idx*3];
+			output_pixel_g += kernel[i]*data[idx*3 + 1];
+			output_pixel_b += kernel[i]*data[idx*3 + 2];
+			i++;
+		}
+	}
+	output_data[j] = (unsigned char)(output_pixel_r + 0.5f);
+	output_data[j + 1] = (unsigned char)(output_pixel_g + 0.5f);
+	output_data[j + 2] = (unsigned char)(output_pixel_b + 0.5f);
+}
+
+when accessing data indices, we need to make sure the correct index is being accessed. On the first iteration of the entire loop, we are working on output pixel 0. with a 5x5 filter kernel, that means we reach from -2, -2 to 2,2
+This means we need to convert negative row,cols to indices
+
+This is where we use the logic below. But how do we get there? We first need to convert our index to row/col
+
+
+wait, but I also need to keep the output colors separated by pixel
+
+so you start with data index 0. At 0, 0 is the center pixel. So you create an inner loop that multiplies kernel index 0 with data[-2][-2]
+
+idx = image_width * row + col
+
+column = (idx / 3) % width;
+row = (idx / 3) / width;
+
+example, k = 5, r = k/2, 9x9 image;
+if data position is col = 1, row = 1 (note, not 0,0)
+check:
+if col - r < 0 AND row - r < 0, then use pixel from data[0][0]
+else if col - r < 0 then use pixel from data[row][0]
+else if row - r < 0 then use pixel from data[0][col]
+else if col + r > x AND row + r > y, then use pixel from data[8][8]
+else if col + r > x, then use pixel from data[row][8]
+else if row + r > y, then use pixel from data[0][col]
+
+
+so with index (1,1), example 9x9 image
+col - r is negative so col_val = data[image_width*row + 0] = data[9*1 + 0] = data[9]
+row - r is negative so row_val = data[col] = data[1]
+
+with index (7,7), example 9x9 image
+col + r greater than width, so col_val = data[image_width*row + image_width-1] = data[9*7 + 8] = data[71]
+row + r greater than height, so row_val = data[image_width*(image_height-1) + col] = data[9*8 + 7] = data[79]
+
+don't forget that the indices also include the bytes. So data is actually a 27x9 grid
+
+
