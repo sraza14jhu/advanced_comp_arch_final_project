@@ -155,19 +155,35 @@ def plot_cpu_threads(s, out_dir, show):
             axes[1][col].plot(rows["threads"], med[0] / med, marker="o", label=STAGE_LABELS[k], color=STAGE_COLORS[k])
         axes[1][col].plot(threads, np.array(threads) / threads[0], "k--", label="ideal")
         for r in range(2):
-            axes[r][col].set_xscale("log", base=2)
             axes[r][col].set_xticks(threads)
             axes[r][col].set_xticklabels([str(int(t)) for t in threads])
             axes[r][col].set_xlabel("OMP_NUM_THREADS")
-        axes[0][col].set_yscale("log")
-        axes[0][col].set_ylabel("median time (s), log scale")
+        axes[0][col].set_ylim(bottom=0)
+        axes[1][col].set_ylim(bottom=0)
+        axes[0][col].set_ylabel("median time (s)")
         axes[0][col].set_title(p + ": time vs threads")
-        axes[1][col].set_yscale("log", base=2)
         axes[1][col].set_ylabel("speedup over %d thread(s)" % threads[0])
         axes[1][col].set_title(p + ": scaling")
-        axes[0][col].legend(fontsize=8, loc="lower left")
+        axes[0][col].legend(fontsize=8, loc="upper right")
         axes[1][col].legend(fontsize=8, loc="upper left")
     save(fig, out_dir, "02_cpu_thread_scaling.png", show)
+
+    fig, axes = plt.subplots(len(progs), len(STAGE_KEYS), figsize=(3.4 * len(STAGE_KEYS), 3.4 * len(progs)), squeeze=False)
+    for row_i, p in enumerate(progs):
+        sub = h[h["program"] == p]
+        threads = sorted(sub["threads"].dropna().unique())
+        for col_i, k in enumerate(STAGE_KEYS):
+            rows = sub[sub["stage"] == k].sort_values("threads")
+            med = rows["median"].values
+            ax = axes[row_i][col_i]
+            ax.errorbar(rows["threads"], med, yerr=[np.clip(med - rows["q1"].values, 0, None), np.clip(rows["q3"].values - med, 0, None)], marker="o", capsize=3, color=STAGE_COLORS[k])
+            ax.set_xticks(threads)
+            ax.set_xticklabels([str(int(t)) for t in threads], fontsize=7)
+            ax.set_ylim(bottom=0)
+            ax.set_title("%s: %s" % (p, STAGE_LABELS[k]), fontsize=8)
+            ax.set_xlabel("OMP_NUM_THREADS", fontsize=8)
+            ax.set_ylabel("median time (s)", fontsize=8)
+    save(fig, out_dir, "02b_cpu_thread_scaling_per_stage.png", show)
 
 
 def plot_cpu_tiling(s, out_dir, show):
@@ -375,52 +391,146 @@ def plot_cuda_breakdown(s, out_dir, show):
     save(fig, out_dir, "07_cuda_time_breakdown.png", show)
 
 
-def plot_overall(s, out_dir, show):
+PROGRAM_ORDER = ["naive_c", "naive_c_cu", "naive_cuda", "optimized_c", "optimized_c_cu", "optimized_cuda"]
+PROGRAM_GROUPS = {
+    "naive_c": ["naive"],
+    "naive_c_cu": ["naive"],
+    "naive_cuda": ["naive"],
+    "optimized_c": ["cpu_threads", "cpu_tiling"],
+    "optimized_c_cu": ["cpu_threads"],
+    "optimized_cuda": ["cuda"],
+}
+
+
+def describe_config(row):
+    p = row["program"]
+    if p in ("optimized_c", "optimized_c_cu"):
+        text = "%d thr" % row["threads"]
+        if p == "optimized_c" and row["use_tiling"] == 1:
+            text += ", row tiles" if row["tile_w"] >= 100000 else ", tile %dx%d" % (row["tile_w"], row["tile_h"])
+        return text
+    if p == "optimized_cuda":
+        return cuda_label(row)
+    return ""
+
+
+def select_best(s, mode):
     h = stage_rows(s)
-    entries = []
-    for p in ["naive_c", "naive_c_cu", "naive_cuda"]:
-        sub = h[(h["group"] == "naive") & (h["program"] == p)]
-        if not sub.empty:
-            entries.append((p, sub["config_id"].iloc[0], p))
-    for p in ["optimized_c", "optimized_c_cu"]:
-        sub = h[(h["group"] == "cpu_threads") & (h["program"] == p)]
-        cid = best_config(sub) if not sub.empty else None
-        if cid is not None:
-            th = sub[sub["config_id"] == cid]["threads"].iloc[0]
-            entries.append((p, cid, "%s (%d thr)" % (p, th)))
-    sub = h[h["group"] == "cuda"]
-    cuda_cid = best_config(sub) if not sub.empty else None
-    if cuda_cid is not None:
-        entries.append(("optimized_cuda", cuda_cid, "optimized_cuda (%s)" % cuda_label(s[s["config_id"] == cuda_cid].iloc[0])))
-    if len(entries) < 2 or entries[0][0] != "naive_c":
+    meta = s.drop_duplicates("config_id").set_index("config_id")
+    rows = []
+    for p in PROGRAM_ORDER:
+        sub = h[(h["program"] == p) & (h["group"].isin(PROGRAM_GROUPS[p]))]
+        if sub.empty:
+            continue
+        chosen = {}
+        if mode == "total":
+            t = stage_totals(sub)
+            if t.empty:
+                continue
+            for k in STAGE_KEYS:
+                chosen[k] = t["total"].idxmin()
+        else:
+            for k in STAGE_KEYS:
+                ks = sub[sub["stage"] == k]
+                if ks.empty:
+                    chosen = None
+                    break
+                chosen[k] = ks.loc[ks["median"].idxmin(), "config_id"]
+            if chosen is None:
+                continue
+        for k in STAGE_KEYS:
+            r = sub[(sub["config_id"] == chosen[k]) & (sub["stage"] == k)].iloc[0]
+            rows.append({"program": p, "stage": k, "config_id": chosen[k], "config": describe_config(meta.loc[chosen[k]]), "median": r["median"], "mean": r["mean"], "q1": r["q1"], "q3": r["q3"], "n": r["n"]})
+    return pd.DataFrame(rows)
+
+
+def fmt_time(v):
+    if v >= 10:
+        return "%.1f s" % v
+    if v >= 1:
+        return "%.2f s" % v
+    ms = v * 1000
+    if ms >= 10:
+        return "%.0f ms" % ms
+    return "%.1f ms" % ms
+
+
+def plot_all_programs(best, out_dir, show, mode):
+    if best.empty:
+        print("skip all-programs plot: no data")
+        return
+    panels = STAGE_KEYS + ["total"]
+    titles = dict(STAGE_LABELS)
+    titles["total"] = "Total (sum of the 5 stages)"
+    note = "best config per stage" if mode == "stage" else "best config overall"
+    for name, programs, log in [("09a_all_programs_time_log.png", PROGRAM_ORDER, True), ("09b_optimized_programs_time_linear.png", ["optimized_c", "optimized_c_cu", "optimized_cuda"], False)]:
+        progs = [p for p in programs if p in set(best["program"])]
+        if not progs:
+            continue
+        fig, axes = plt.subplots(2, 3, figsize=(16, 9))
+        for ax, panel in zip(axes.ravel(), panels):
+            vals = []
+            lo = []
+            hi = []
+            for p in progs:
+                rows = best[best["program"] == p].set_index("stage")
+                if panel == "total":
+                    vals.append(rows["median"].sum())
+                    lo.append(0.0)
+                    hi.append(0.0)
+                else:
+                    v = rows.loc[panel, "median"]
+                    vals.append(v)
+                    lo.append(max(v - rows.loc[panel, "q1"], 0))
+                    hi.append(max(rows.loc[panel, "q3"] - v, 0))
+            x = np.arange(len(progs))
+            ax.bar(x, vals, yerr=[lo, hi], capsize=3, color=[PROGRAM_COLORS[p] for p in progs])
+            for xi, v in zip(x, vals):
+                ax.text(xi, v, fmt_time(v), ha="center", va="bottom", fontsize=8)
+            if log:
+                ax.set_yscale("log")
+                ax.set_ylim(min(vals) * 0.5, max(vals) * 3)
+                ax.set_ylabel("median time (log scale)")
+            else:
+                ax.set_ylim(0, max(vals) * 1.15)
+                ax.set_ylabel("median time (s)")
+            ax.set_xticks(x)
+            ax.set_xticklabels(progs, rotation=30, ha="right", fontsize=8)
+            ax.set_title(titles[panel])
+        who = "All six programs" if len(progs) == len(PROGRAM_ORDER) else "%d of 6 programs (the others have no data)" % len(progs)
+        fig.suptitle("%s (%s; bars = IQR)" % (who if log else "Optimized programs only, linear scale", note))
+        save(fig, out_dir, name, show)
+
+
+def plot_overall(s, best, out_dir, show):
+    if best.empty or "naive_c" not in set(best["program"]):
         print("skip overall plot: needs naive_c and at least one more program")
         return
-    medians = {e[0]: series_for(h, e[1])["median"].values for e in entries}
+    progs = [p for p in PROGRAM_ORDER if p in set(best["program"])]
+    medians = {p: best[best["program"] == p].set_index("stage").reindex(STAGE_KEYS)["median"].values for p in progs}
     fig, axes = plt.subplots(1, 2, figsize=(15, 5.5))
     x = np.arange(len(STAGE_KEYS))
-    width = 0.8 / len(entries)
-    for i, (p, cid, label) in enumerate(entries):
+    width = 0.8 / len(progs)
+    for i, p in enumerate(progs):
         ratio = medians["naive_c"] / medians[p]
-        bars = axes[0].bar(x + (i - (len(entries) - 1) / 2) * width, ratio, width, label=label, color=PROGRAM_COLORS[p])
+        bars = axes[0].bar(x + (i - (len(progs) - 1) / 2) * width, ratio, width, label=p, color=PROGRAM_COLORS[p])
         for b, r in zip(bars, ratio):
             axes[0].text(b.get_x() + b.get_width() / 2, r, ("%.0fx" % r) if r >= 10 else ("%.1fx" % r), ha="center", va="bottom", fontsize=6.5, rotation=90)
     axes[0].set_yscale("log")
     axes[0].axhline(1.0, color="k", lw=1)
+    axes[0].set_ylim(top=max(max(medians["naive_c"] / medians[p]) for p in progs) * 6)
     axes[0].set_xticks(x)
     axes[0].set_xticklabels([STAGE_LABELS[k] for k in STAGE_KEYS])
     axes[0].set_ylabel("speedup over naive_c (x), log scale")
-    axes[0].set_title("Every implementation vs naive C (best config of each swept program)")
-    axes[0].set_ylim(top=max(max(medians["naive_c"] / medians[p]) for p, _, _ in entries) * 6)
+    axes[0].set_title("Every program vs naive C (best config of each optimized program)")
     axes[0].legend(fontsize=7, loc="upper left", ncol=2)
     if "optimized_c" in medians and "optimized_cuda" in medians:
         end_to_end = medians["optimized_c"] / medians["optimized_cuda"]
+        cuda_best = best[best["program"] == "optimized_cuda"].set_index("stage")
         kernel = []
-        cuda_rows = s[s["config_id"] == cuda_cid]
-        for k in STAGE_KEYS:
-            if k in KERNEL_METRICS and not cuda_rows[cuda_rows["metric"] == KERNEL_METRICS[k]].empty:
-                kernel.append(medians["optimized_c"][STAGE_KEYS.index(k)] / cuda_rows[cuda_rows["metric"] == KERNEL_METRICS[k]]["median"].iloc[0])
-            else:
-                kernel.append(np.nan)
+        for i, k in enumerate(STAGE_KEYS):
+            rows = s[(s["config_id"] == cuda_best.loc[k, "config_id"]) & (s["metric"] == KERNEL_METRICS.get(k, "none"))]
+            kernel.append(medians["optimized_c"][i] / rows["median"].iloc[0] if not rows.empty else np.nan)
         kernel = np.array(kernel)
         w = 0.38
         for off, vals, label, color in [(-w / 2, end_to_end, "CUDA end to end (with transfers)", "#238b45"), (w / 2, kernel, "CUDA kernel only", "#a1d99b")]:
@@ -430,26 +540,47 @@ def plot_overall(s, out_dir, show):
                     axes[1].text(b.get_x() + b.get_width() / 2, r, ("%.0fx" % r) if r >= 10 else ("%.2fx" % r), ha="center", va="bottom", fontsize=8)
         axes[1].set_yscale("log")
         axes[1].axhline(1.0, color="k", lw=1)
+        axes[1].set_ylim(top=np.nanmax(np.concatenate([end_to_end, kernel])) * 3)
         axes[1].set_xticks(x)
         axes[1].set_xticklabels([STAGE_LABELS[k] for k in STAGE_KEYS])
-        axes[1].set_ylim(top=np.nanmax(np.concatenate([end_to_end, kernel])) * 3)
         axes[1].set_ylabel("speedup over optimized_c (x), log scale")
-        axes[1].set_title("CUDA vs best-threads optimized C (above 1.0 = CUDA faster)")
+        axes[1].set_title("CUDA vs optimized C (above 1.0 = CUDA faster)")
         axes[1].legend(fontsize=8)
     save(fig, out_dir, "08_overall_speedup.png", show)
+
+
+def write_comparison_tables(best, out_dir):
+    if best.empty:
+        return
+    best.to_csv(out_dir / "best_configs_per_stage.csv", index=False)
+    print("wrote", out_dir / "best_configs_per_stage.csv")
     table = []
-    for p, cid, label in entries:
-        row = {"program": p, "chosen_config": cid}
+    base_total = None
+    for p in PROGRAM_ORDER:
+        rows = best[best["program"] == p].set_index("stage")
+        if rows.empty:
+            continue
+        row = {"program": p}
         total = 0.0
-        for k, v in zip(STAGE_KEYS, medians[p]):
-            row[k + "_median_s"] = v
-            total += v
+        for k in STAGE_KEYS:
+            row[k + "_s"] = rows.loc[k, "median"]
+            row[k + "_config"] = rows.loc[k, "config"]
+            total += rows.loc[k, "median"]
         row["total_s"] = total
-        row["speedup_vs_naive_c_total"] = sum(medians["naive_c"]) / total
+        if p == "naive_c":
+            base_total = total
         table.append(row)
-    pd.DataFrame(table).to_csv(out_dir / "headline_table.csv", index=False)
-    print("wrote", out_dir / "headline_table.csv")
-    print(pd.DataFrame(table)[["program", "total_s", "speedup_vs_naive_c_total"]].to_string(index=False))
+    for row in table:
+        row["speedup_vs_naive_c"] = base_total / row["total_s"] if base_total else np.nan
+    df = pd.DataFrame(table)
+    df.to_csv(out_dir / "comparison_table.csv", index=False)
+    print("wrote", out_dir / "comparison_table.csv")
+    show_cols = ["program"] + [k + "_s" for k in STAGE_KEYS] + ["total_s", "speedup_vs_naive_c"]
+    print(df[show_cols].to_string(index=False, float_format=lambda v: "%.4f" % v))
+    print()
+    for _, row in df.iterrows():
+        if row["program"].startswith("optimized"):
+            print("%s chosen configs: " % row["program"] + "; ".join("%s=%s" % (k, row[k + "_config"]) for k in STAGE_KEYS))
 
 
 def write_best_tables(s, out_dir):
@@ -479,9 +610,21 @@ def main():
     parser = argparse.ArgumentParser(description="Make graphs and tables from the benchmark summary.csv.")
     parser.add_argument("--results", default="results", help="folder holding summary.csv (default: results)")
     parser.add_argument("--show", action="store_true", help="also open the figures in windows")
+    parser.add_argument("--best-by", choices=["stage", "total"], default="stage", help="how the best config of each optimized program is chosen: lowest median time for each stage separately (default), or one config with the lowest total time")
     args = parser.parse_args()
     results = Path(args.results)
     s = load_summary(results / "summary.csv")
+    present = [p for p in PROGRAM_ORDER if p in set(s["program"])]
+    missing = [p for p in PROGRAM_ORDER if p not in present]
+    print("programs with data: " + ", ".join(present))
+    if missing:
+        print("WARNING: no data for: " + ", ".join(missing))
+        print("         They were not run, or were skipped (for example, built without the Sobel stage).")
+        print("         The graphs below only show the programs that have data.")
+        skipped_file = results / "skipped_programs.csv"
+        if skipped_file.exists():
+            for _, r in pd.read_csv(skipped_file).iterrows():
+                print("         skipped by the benchmark: %s -> %s" % (r["program"], r["reason"]))
     out_dir = results / "plots"
     out_dir.mkdir(parents=True, exist_ok=True)
     plot_naive(s, out_dir, args.show)
@@ -493,7 +636,10 @@ def main():
     plot_cuda_params(s, out_dir, args.show)
     plot_cuda_top(s, out_dir, args.show)
     plot_cuda_breakdown(s, out_dir, args.show)
-    plot_overall(s, out_dir, args.show)
+    best = select_best(s, args.best_by)
+    plot_all_programs(best, out_dir, args.show, args.best_by)
+    plot_overall(s, best, out_dir, args.show)
+    write_comparison_tables(best, out_dir)
     write_best_tables(s, out_dir)
     if args.show:
         plt.show()

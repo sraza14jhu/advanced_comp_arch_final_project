@@ -314,6 +314,7 @@ def main():
         exes[program] = find_exe(directory, program)
     usable = {}
     skipped_programs = []
+    skipped_reasons = {}
 
     def prepare_program(program):
         if program in usable:
@@ -323,6 +324,7 @@ def main():
             print("  ! %s not found in %s, skipping it" % (program, directory))
             usable[program] = False
             skipped_programs.append(program)
+            skipped_reasons[program] = "no %s.exe or %s file in %s" % (program, program, directory)
             return False
         first = None
         for entry in plan:
@@ -339,6 +341,7 @@ def main():
                 print("  ! %s warm-up failed: %s (%s). Skipping it." % (program, result["note"], result["returncode"]))
                 usable[program] = False
                 skipped_programs.append(program)
+                skipped_reasons[program] = "warm-up run failed: %s (return code %s)" % (result["note"], result["returncode"])
                 return False
         usable[program] = True
         return True
@@ -391,7 +394,13 @@ def main():
             count = len(list(csv.DictReader(f))) 
         print("\n%d configs failed, listed in %s" % (count, failed_path))
     if skipped_programs:
-        print("Skipped programs: " + ", ".join(skipped_programs))
+        append_rows(out_dir / "skipped_programs.csv", ["program", "reason"], [[p, skipped_reasons[p]] for p in skipped_programs])
+        print("\n" + "!" * 70)
+        print("WARNING: %d program(s) were SKIPPED and have no data:" % len(skipped_programs))
+        for p in skipped_programs:
+            print("   %-16s %s" % (p, skipped_reasons[p]))
+        print("Fix the problem, then run: python run_benchmarks.py --resume --only <groups>")
+        print("!" * 70)
     return 0
 
 
