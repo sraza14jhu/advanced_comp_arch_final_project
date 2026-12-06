@@ -235,7 +235,6 @@ int build_filter(float *filter, int blur_diameter, float sigma)
 
 
 
-
 int gaussian_blur(float *filter, unsigned char *input_img, unsigned char *output_img, int width, int height, int blur_diameter, int num_of_channels)
 {
     //safety checks
