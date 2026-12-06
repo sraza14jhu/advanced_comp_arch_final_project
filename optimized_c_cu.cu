@@ -290,22 +290,42 @@ int gaussian_blur(float *filter, unsigned char *input_img, unsigned char *output
             output_pixel_b = 0;
             j = 0;
 
-            for (y = 0; y <= 2*r; y++)
+            if (row >= r && row < height - r && col >= r && col < width - r)
             {
-                for (x = 0; x <= 2*r; x++)
+                for (y = 0; y <= 2*r; y++)
                 {
-                    grid_col = col + x - r;
-                    grid_row = row + y - r;
-                    if (grid_row < 0)   grid_row = 0;
-                    if (grid_row > height-1)    grid_row = height - 1;
-                    if (grid_col < 0)   grid_col = 0;
-                    if (grid_col > width-1)     grid_col = width - 1;
+                    for (x = 0; x <= 2*r; x++)
+                    {
+                        grid_col = col + x - r;
+                        grid_row = row + y - r;
 
-                    idx = (width * grid_row) + grid_col;
-                    output_pixel_r += filter[j]*input_img[idx*3];
-                    output_pixel_g += filter[j]*input_img[idx*3 + 1];
-                    output_pixel_b += filter[j]*input_img[idx*3 + 2];
-                    j++;
+                        idx = (width * grid_row) + grid_col;
+                        output_pixel_r += filter[j]*input_img[idx*3];
+                        output_pixel_g += filter[j]*input_img[idx*3 + 1];
+                        output_pixel_b += filter[j]*input_img[idx*3 + 2];
+                        j++;
+                    }
+                }
+            }
+            else
+            {
+                for (y = 0; y <= 2*r; y++)
+                {
+                    for (x = 0; x <= 2*r; x++)
+                    {
+                        grid_col = col + x - r;
+                        grid_row = row + y - r;
+                        if (grid_row < 0)   grid_row = 0;
+                        if (grid_row > height-1)    grid_row = height - 1;
+                        if (grid_col < 0)   grid_col = 0;
+                        if (grid_col > width-1)     grid_col = width - 1;
+
+                        idx = (width * grid_row) + grid_col;
+                        output_pixel_r += filter[j]*input_img[idx*3];
+                        output_pixel_g += filter[j]*input_img[idx*3 + 1];
+                        output_pixel_b += filter[j]*input_img[idx*3 + 2];
+                        j++;
+                    }
                 }
             }
             output_img[i] = (unsigned char)(output_pixel_r + 0.5f);
@@ -324,20 +344,38 @@ int gaussian_blur(float *filter, unsigned char *input_img, unsigned char *output
             output_pixel = 0;
             j = 0;
 
-            for (y = 0; y <= 2*r; y++)
+            if (row >= r && row < height - r && col >= r && col < width - r)
             {
-                for (x = 0; x <= 2*r; x++)
+                for (y = 0; y <= 2*r; y++)
                 {
-                    grid_col = col + x - r;
-                    grid_row = row + y - r;
-                    if (grid_row < 0)   grid_row = 0;
-                    if (grid_row > height-1)    grid_row = height - 1;
-                    if (grid_col < 0)   grid_col = 0;
-                    if (grid_col > width-1)     grid_col = width - 1;
+                    for (x = 0; x <= 2*r; x++)
+                    {
+                        grid_col = col + x - r;
+                        grid_row = row + y - r;
 
-                    idx = (width * grid_row) + grid_col;
-                    output_pixel += filter[j]*input_img[idx];
-                    j++;
+                        idx = (width * grid_row) + grid_col;
+                        output_pixel += filter[j]*input_img[idx];
+                        j++;
+                    }
+                }
+            }
+            else
+            {
+                for (y = 0; y <= 2*r; y++)
+                {
+                    for (x = 0; x <= 2*r; x++)
+                    {
+                        grid_col = col + x - r;
+                        grid_row = row + y - r;
+                        if (grid_row < 0)   grid_row = 0;
+                        if (grid_row > height-1)    grid_row = height - 1;
+                        if (grid_col < 0)   grid_col = 0;
+                        if (grid_col > width-1)     grid_col = width - 1;
+
+                        idx = (width * grid_row) + grid_col;
+                        output_pixel += filter[j]*input_img[idx];
+                        j++;
+                    }
                 }
             }
             output_img[i] = (unsigned char)(output_pixel + 0.5f);
