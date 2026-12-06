@@ -20,11 +20,14 @@ int build_filter(float *kernel, int blur_diameter, float sigma);
 int gaussian_blur(float *filter, unsigned char *input_img, unsigned char *output_img, int width, int height, int blur_diameter, int num_of_channels);
 int rgb_to_grayscale(unsigned char *input_img, unsigned char *output_img, int width, int height);
 int resize_bilinear(unsigned char *input_img, unsigned char *output_img, int src_width, int src_height, int dst_width, int dst_height, int num_of_channels);
+int sobel_edge_filter(unsigned char *input_img, unsigned char *output_img, int width, int height);
 double get_time();
 __global__ void rgb_to_grayscale_kernel(unsigned char *input_img, unsigned char *output_img, int width, int height, int coarsen);
 __global__ void gaussian_blur_kernel(float *filter, unsigned char *input_img, unsigned char *output_img, int width, int height, int blur_diameter, int num_of_channels, int coarsen);
 __global__ void gaussian_blur_tiled_kernel(float *filter, unsigned char *input_img, unsigned char *output_img, int width, int height, int blur_diameter, int num_of_channels, int coarsen);
 __global__ void resize_bilinear_kernel(unsigned char *input_img, unsigned char *output_img, int src_width, int src_height, int dst_width, int dst_height, int num_of_channels, int coarsen);
+__global__ void sobel_kernel(unsigned char *input_img, unsigned char *output_img, int width, int height, int coarsen);
+__global__ void sobel_tiled_kernel(unsigned char *input_img, unsigned char *output_img, int width, int height, int coarsen);
 
 
 int main(int argc, char **argv)
@@ -201,11 +204,51 @@ int main(int argc, char **argv)
     printf("Wrote %s\n", output_filename);
     printf("Image resize took %f seconds to execute.\n", cpu_time_used);
 
+    unsigned char *output_sobel = (unsigned char *)malloc(x * y);
+    if (output_sobel == NULL) {
+        fprintf(stderr, "Failed to allocate output buffer\n");
+        stbi_image_free(data);
+        free(output_blur);
+        free(output_gray);
+        free(output_gray_blur);
+        free(resized);
+        return 1;
+    }
+
+    start = get_time();
+    if (sobel_edge_filter(output_gray, output_sobel, x, y) != 0)
+    {
+        stbi_image_free(data);
+        free(output_blur);
+        free(output_gray);
+        free(output_gray_blur);
+        free(resized);
+        free(output_sobel);
+        return 1;
+    }
+    end = get_time();
+    cpu_time_used = end - start;
+
+    snprintf(output_filename, sizeof(output_filename), "Output_%s_sobel.png", filename);
+    if (!stbi_write_png(output_filename, x, y, 1, output_sobel, x * 1)) {
+        fprintf(stderr, "Failed to write %s\n", output_filename);
+        stbi_image_free(data);
+        free(output_blur);
+        free(output_gray);
+        free(output_gray_blur);
+        free(resized);
+        free(output_sobel);
+        return 1;
+    }
+    printf("Wrote %s\n", output_filename);
+    printf("Sobel edge filter took %f seconds to execute.\n", cpu_time_used);
+
     stbi_image_free(data);
     free(output_blur);
     free(output_gray);
     free(output_gray_blur);
     free(resized);
+    free(output_sobel);
     return 0;
 }
 
@@ -801,6 +844,199 @@ void resize_bilinear_kernel(unsigned char *input_img, unsigned char *output_img,
 
                 output_img[(dst_row * dst_width + dst_col) * num_of_channels + c] = (unsigned char)(value + 0.5f);
             }
+        }
+    }
+}
+
+
+int sobel_edge_filter(unsigned char *input_img, unsigned char *output_img, int width, int height)
+{
+    if (input_img == NULL || output_img == NULL)
+    {
+        fprintf(stderr, "One or more of the image arrays are NULL.\n");
+        return 1;
+    }
+    if (width < 1 || height < 1 )
+    {
+        fprintf(stderr, "Invalid image size.\n");
+        return 1;
+    }
+    if (input_img == output_img) {
+        fprintf(stderr, "sobel_edge_filter: input and output must be different buffers\n");
+        return 1;
+    }
+
+    unsigned char *d_input_img, *d_output_img;
+    int size = width*height*sizeof(unsigned char);
+    double start, end;
+    double cpu_time_used;
+
+    start = get_time();
+    cudaMalloc((void**)&d_input_img, size);
+    end = get_time();
+    cpu_time_used = end - start;
+    printf("Allocating space on the GPU for the input image (sobel) took %f seconds to execute.\n", cpu_time_used);
+
+    start = get_time();
+    cudaMalloc((void**)&d_output_img, size);
+    end = get_time();
+    cpu_time_used = end - start;
+    printf("Allocating space on the GPU for the output image (sobel) took %f seconds to execute.\n", cpu_time_used);
+
+    start = get_time();
+    cudaMemcpy(d_input_img, input_img, size, cudaMemcpyHostToDevice);
+    end = get_time();
+    cpu_time_used = end - start;
+    printf("Copying the input image from CPU to GPU (sobel) took %f seconds to execute.\n", cpu_time_used);
+
+    dim3 block(block_x, block_y);
+    dim3 grid((width + block_x*coarsen - 1) / (block_x*coarsen), (height + block_y - 1) / block_y);
+
+    start = get_time();
+    if (use_tiling)
+    {
+        int shared_bytes = (block_x*coarsen + 2) * (block_y + 2);
+        sobel_tiled_kernel<<<grid, block, shared_bytes>>>(d_input_img, d_output_img, width, height, coarsen);
+    }
+    else
+    {
+        sobel_kernel<<<grid, block>>>(d_input_img, d_output_img, width, height, coarsen);
+    }
+    cudaError_t err = cudaGetLastError();
+    if (err != cudaSuccess) { fprintf(stderr, "Launch failed: %s\n", cudaGetErrorString(err)); return 1; }
+    err = cudaDeviceSynchronize();
+    if (err != cudaSuccess) { fprintf(stderr, "Kernel failed: %s\n", cudaGetErrorString(err)); return 1; }
+    end = get_time();
+    cpu_time_used = end - start;
+    printf("Running the sobel kernel (sobel) took %f seconds to execute.\n", cpu_time_used);
+
+    start = get_time();
+    cudaMemcpy(output_img, d_output_img, size, cudaMemcpyDeviceToHost);
+    end = get_time();
+    cpu_time_used = end - start;
+    printf("Copying the output image from GPU to CPU (sobel) took %f seconds to execute.\n", cpu_time_used);
+
+    start = get_time();
+    cudaFree(d_input_img);
+    end = get_time();
+    cpu_time_used = end - start;
+    printf("Freeing GPU memory for the input image (sobel) took %f seconds to execute.\n", cpu_time_used);
+
+    start = get_time();
+    cudaFree(d_output_img);
+    end = get_time();
+    cpu_time_used = end - start;
+    printf("Freeing GPU memory for the output image (sobel) took %f seconds to execute.\n", cpu_time_used);
+
+    return 0;
+}
+
+
+__global__
+void sobel_kernel(unsigned char *input_img, unsigned char *output_img, int width, int height, int coarsen)
+{
+    int row = blockIdx.y*blockDim.y + threadIdx.y;
+    int first_col = blockIdx.x*blockDim.x*coarsen + threadIdx.x;
+    int sobel_x[9] = {-1, 0, 1, -2, 0, 2, -1, 0, 1};
+    int sobel_y[9] = {-1, -2, -1, 0, 0, 0, 1, 2, 1};
+    int k, col, grid_row, grid_col, x, y, idx, j;
+    int gradient_x, gradient_y;
+    float magnitude;
+
+    for (k = 0; k < coarsen; k++)
+    {
+        col = first_col + k*blockDim.x;
+        if (col < width && row < height)
+        {
+            j = 0;
+            gradient_x = 0;
+            gradient_y = 0;
+
+            for (y = 0; y <= 2; y++)
+            {
+                for (x = 0; x <= 2; x++)
+                {
+                    grid_col = col + x - 1;
+                    grid_row = row + y - 1;
+
+                    if (grid_row < 0)   grid_row = 0;
+                    if (grid_row > height-1)    grid_row = height - 1;
+                    if (grid_col < 0)   grid_col = 0;
+                    if (grid_col > width-1)     grid_col = width - 1;
+
+                    idx = (width * grid_row) + grid_col;
+                    gradient_x += sobel_x[j]*input_img[idx];
+                    gradient_y += sobel_y[j]*input_img[idx];
+                    j++;
+                }
+            }
+
+            magnitude = sqrtf((float)(gradient_x*gradient_x + gradient_y*gradient_y));
+            if (magnitude > 255.0f)   magnitude = 255.0f;
+            output_img[row*width + col] = (unsigned char)(magnitude + 0.5f);
+        }
+    }
+}
+
+
+__global__
+void sobel_tiled_kernel(unsigned char *input_img, unsigned char *output_img, int width, int height, int coarsen)
+{
+    extern __shared__ unsigned char tile[];
+    int sobel_x[9] = {-1, 0, 1, -2, 0, 2, -1, 0, 1};
+    int sobel_y[9] = {-1, -2, -1, 0, 0, 0, 1, 2, 1};
+    int tile_w = blockDim.x*coarsen + 2;
+    int tile_h = blockDim.y + 2;
+    int tile_col0 = blockIdx.x*blockDim.x*coarsen - 1;
+    int tile_row0 = blockIdx.y*blockDim.y - 1;
+    int tid = threadIdx.y*blockDim.x + threadIdx.x;
+    int num_threads = blockDim.x*blockDim.y;
+    int i, tile_x, tile_y, img_x, img_y;
+
+    for (i = tid; i < tile_w*tile_h; i += num_threads)
+    {
+        tile_y = i / tile_w;
+        tile_x = i % tile_w;
+        img_y = tile_row0 + tile_y;
+        img_x = tile_col0 + tile_x;
+
+        if (img_y < 0)   img_y = 0;
+        if (img_y > height-1)    img_y = height - 1;
+        if (img_x < 0)   img_x = 0;
+        if (img_x > width-1)     img_x = width - 1;
+
+        tile[i] = input_img[img_y*width + img_x];
+    }
+    __syncthreads();
+
+    int row = blockIdx.y*blockDim.y + threadIdx.y;
+    int k, col, x, y, idx, j;
+    int gradient_x, gradient_y;
+    float magnitude;
+
+    for (k = 0; k < coarsen; k++)
+    {
+        col = blockIdx.x*blockDim.x*coarsen + k*blockDim.x + threadIdx.x;
+        if (col < width && row < height)
+        {
+            j = 0;
+            gradient_x = 0;
+            gradient_y = 0;
+
+            for (y = 0; y <= 2; y++)
+            {
+                for (x = 0; x <= 2; x++)
+                {
+                    idx = (threadIdx.y + y)*tile_w + (k*blockDim.x + threadIdx.x + x);
+                    gradient_x += sobel_x[j]*tile[idx];
+                    gradient_y += sobel_y[j]*tile[idx];
+                    j++;
+                }
+            }
+
+            magnitude = sqrtf((float)(gradient_x*gradient_x + gradient_y*gradient_y));
+            if (magnitude > 255.0f)   magnitude = 255.0f;
+            output_img[row*width + col] = (unsigned char)(magnitude + 0.5f);
         }
     }
 }
