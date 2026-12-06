@@ -5,3 +5,4 @@
 *.pdb
 Output_*.png
 /naive_c
+.venv/
