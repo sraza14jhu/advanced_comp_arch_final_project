@@ -7,6 +7,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <time.h>
+#include <chrono>
 
 #define MAX_K 15
 
@@ -14,6 +15,7 @@ int build_filter(float *kernel, int blur_diameter, float sigma);
 int gaussian_blur(float *filter, unsigned char *input_img, unsigned char *output_img, int width, int height, int blur_diameter, int num_of_channels);
 int rgb_to_grayscale(unsigned char *input_img, unsigned char *output_img, int width, int height);
 int resize_bilinear(unsigned char *input_img, unsigned char *output_img, int src_width, int src_height, int dst_width, int dst_height, int num_of_channels);
+double get_time();
 
 int main()
 {
@@ -46,7 +48,7 @@ int main()
         return 1;                                                
     }   
 
-    clock_t start = clock();
+    double start = get_time();
     // apply the first filter
     if (gaussian_blur(filter, data, output_blur, x, y, k, 3) != 0)
     {
@@ -54,8 +56,8 @@ int main()
         free(output_blur);
         return 1; // gaussian blur function did not work properly
     }
-    clock_t end = clock();
-    double cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    double end = get_time();
+    double cpu_time_used = end - start;
 
     // create the output filename and write to the output file
     snprintf(output_filename, sizeof(output_filename), "Output_%s_blur.png", filename);
@@ -78,7 +80,7 @@ int main()
         return 1;                                                
     }
 
-    start = clock();
+    start = get_time();
     if (rgb_to_grayscale(data, output_gray, x, y) != 0)
     {
         stbi_image_free(data);
@@ -86,8 +88,8 @@ int main()
         free(output_gray);
         return 1; // rgb to grayscale function did not work properly
     }
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
 
     snprintf(output_filename, sizeof(output_filename), "Output_%s_gray.png", filename);
     if (!stbi_write_png(output_filename, x, y, 1, output_gray, x * 1)) {
@@ -109,7 +111,7 @@ int main()
         return 1;                                                
     } 
 
-    start = clock();
+    start = get_time();
     if (gaussian_blur(filter, output_gray, output_gray_blur, x, y, k, 1) != 0)
     {
         stbi_image_free(data);
@@ -118,8 +120,8 @@ int main()
         free(output_gray_blur);
         return 1; // rgb to grayscale function did not work properly
     }
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
     
     snprintf(output_filename, sizeof(output_filename), "Output_%s_gray_blur.png", filename);
     if (!stbi_write_png(output_filename, x, y, 1, output_gray_blur, x * 1)) {
@@ -144,7 +146,7 @@ int main()
         return 1;
     }
 
-    start = clock();
+    start = get_time();
     if (resize_bilinear(data, resized, x, y, dst_w, dst_h, 3) != 0)
     {
         stbi_image_free(data);
@@ -154,8 +156,8 @@ int main()
         free(resized);
         return 1; // resize function did not work properly
     }
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
     
     snprintf(output_filename, sizeof(output_filename), "Output_%s_resized.png", filename);
     if (!stbi_write_png(output_filename, dst_w, dst_h, 3, resized, dst_w * 3)) {
@@ -419,4 +421,11 @@ int resize_bilinear(unsigned char *input_img, unsigned char *output_img, int src
         }
     }
     return 0;
+}
+
+
+
+double get_time()
+{
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }

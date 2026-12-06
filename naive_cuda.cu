@@ -7,6 +7,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include <time.h>
+#include <chrono>
 
 #define MAX_K 15
 
@@ -14,17 +15,20 @@ int build_filter(float *kernel, int blur_diameter, float sigma);
 int gaussian_blur(float *filter, unsigned char *input_img, unsigned char *output_img, int width, int height, int blur_diameter, int num_of_channels);
 int rgb_to_grayscale(unsigned char *input_img, unsigned char *output_img, int width, int height);
 int resize_bilinear(unsigned char *input_img, unsigned char *output_img, int src_width, int src_height, int dst_width, int dst_height, int num_of_channels);
+double get_time();
 __global__ void rgb_to_grayscale_kernel(unsigned char *input_img, unsigned char *output_img, int width, int height);
 __global__ void gaussian_blur_kernel(float *filter, unsigned char *input_img, unsigned char *output_img, int width, int height, int blur_diameter, int num_of_channels);
+__global__ void resize_bilinear_kernel(unsigned char *input_img, unsigned char *output_img, int src_width, int src_height, int dst_width, int dst_height, int num_of_channels);
+
 
 int main()
 {
-    clock_t start, end;
+    double start, end;
     double cpu_time_used;
-    start = clock();
+    start = get_time();
     cudaFree(0);
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
     printf("Time to warm up CUDA took %f seconds to execute.\n", cpu_time_used);
 
     int x,y,n,k;
@@ -38,7 +42,7 @@ int main()
     k = 15;
     if (build_filter(filter, k, 1.0f) != 0)
     {
-        return 1;   // stop; don't use filter
+        return 1;   // don't use filter
     }
 
     // load the initial image
@@ -56,7 +60,7 @@ int main()
         return 1;
     }
 
-    start = clock();
+    start = get_time();
     // apply the first filter
     if (gaussian_blur(filter, data, output_blur, x, y, k, 3) != 0)
     {
@@ -64,8 +68,8 @@ int main()
         free(output_blur);
         return 1; // gaussian blur function did not work properly
     }
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
 
     // create the output filename and write to the output file
     snprintf(output_filename, sizeof(output_filename), "Output_%s_blur.png", filename);
@@ -88,7 +92,7 @@ int main()
         return 1;
     }
 
-    start = clock();
+    start = get_time();
     if (rgb_to_grayscale(data, output_gray, x, y) != 0)
     {
         stbi_image_free(data);
@@ -96,8 +100,8 @@ int main()
         free(output_gray);
         return 1; // rgb to grayscale function did not work properly
     }
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
 
     snprintf(output_filename, sizeof(output_filename), "Output_%s_gray.png", filename);
     if (!stbi_write_png(output_filename, x, y, 1, output_gray, x * 1)) {
@@ -119,7 +123,7 @@ int main()
         return 1;
     }
 
-    start = clock();
+    start = get_time();
     if (gaussian_blur(filter, output_gray, output_gray_blur, x, y, k, 1) != 0)
     {
         stbi_image_free(data);
@@ -128,8 +132,8 @@ int main()
         free(output_gray_blur);
         return 1; // rgb to grayscale function did not work properly
     }
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
 
     snprintf(output_filename, sizeof(output_filename), "Output_%s_gray_blur.png", filename);
     if (!stbi_write_png(output_filename, x, y, 1, output_gray_blur, x * 1)) {
@@ -154,7 +158,7 @@ int main()
         return 1;
     }
 
-    start = clock();
+    start = get_time();
     if (resize_bilinear(data, resized, x, y, dst_w, dst_h, 3) != 0)
     {
         stbi_image_free(data);
@@ -164,8 +168,8 @@ int main()
         free(resized);
         return 1; // resize function did not work properly
     }
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
 
     snprintf(output_filename, sizeof(output_filename), "Output_%s_resized.png", filename);
     if (!stbi_write_png(output_filename, dst_w, dst_h, 3, resized, dst_w * 3)) {
@@ -213,7 +217,6 @@ int build_filter(float *filter, int blur_diameter, float sigma)
     }
 
     int r = blur_diameter / 2;
-    // define blur filter
     // if blur_diameter = 5, r = 2, pixel center is at (0,0), x ranges from (-2,2), y ranges from (-2,2)
 
     int y = -r;
@@ -277,84 +280,82 @@ int gaussian_blur(float *filter, unsigned char *input_img, unsigned char *output
         return 1;
     }
 
-    // if number of channels = 3, the image data is an array of rgb rgb rgb ...
-    // if number of channels = 1, the image data is just an 8bit value for each pixel
+    // if number of channels = 3, the image data is an array of rgb rgb rgb repeatedly
+    // if number of channels = 1, the image data is just an 8 bit value for each pixel
 
     // allocate space in the device (GPU) memory to hold copies of the filter, input_img and output_img
     float *d_filter;
     unsigned char *d_input_img, *d_output_img;
     int size = width*height*num_of_channels*sizeof(unsigned char); // the input and output images are the same size
     int filter_size = blur_diameter*blur_diameter*sizeof(float);
-    clock_t start, end;
+    double start, end;
     double cpu_time_used;
 
-    start = clock();
+    start = get_time();
     cudaMalloc((void**)&d_filter, filter_size);
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
     printf("Allocating space on the GPU for the filter (%d channel blur) took %f seconds to execute.\n", num_of_channels, cpu_time_used);
 
-    start = clock();
+    start = get_time();
     cudaMalloc((void**)&d_input_img, size);
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
     printf("Allocating space on the GPU for the input image (%d channel blur) took %f seconds to execute.\n", num_of_channels, cpu_time_used);
 
-    start = clock();
+    start = get_time();
     cudaMalloc((void**)&d_output_img, size);
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
     printf("Allocating space on the GPU for the output image (%d channel blur) took %f seconds to execute.\n", num_of_channels, cpu_time_used);
 
-    start = clock();
+    start = get_time();
     cudaMemcpy(d_filter, filter, filter_size, cudaMemcpyHostToDevice);
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
     printf("Copying the filter from CPU to GPU (%d channel blur) took %f seconds to execute.\n", num_of_channels, cpu_time_used);
 
-    start = clock();
+    start = get_time();
     cudaMemcpy(d_input_img, input_img, size, cudaMemcpyHostToDevice);
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
     printf("Copying the input image from CPU to GPU (%d channel blur) took %f seconds to execute.\n", num_of_channels, cpu_time_used);
 
     dim3 block(16, 16);
     dim3 grid((width + block.x - 1) / block.x, (height + block.y - 1) / block.y);
 
-    // each thread computes one output pixel (all of its color channels)
-    // cudaDeviceSynchronize makes the host wait for the kernel, so the kernel time is measured on its own
-    start = clock();
+    start = get_time();
     gaussian_blur_kernel<<<grid, block>>>(d_filter, d_input_img, d_output_img, width, height, blur_diameter, num_of_channels);
-    cudaError_t err = cudaGetLastError();   // catches a failed launch
+    cudaError_t err = cudaGetLastError();
     if (err != cudaSuccess) { fprintf(stderr, "Launch failed: %s\n", cudaGetErrorString(err)); return 1; }
-    err = cudaDeviceSynchronize();          // catches errors while the kernel runs
+    err = cudaDeviceSynchronize();
     if (err != cudaSuccess) { fprintf(stderr, "Kernel failed: %s\n", cudaGetErrorString(err)); return 1; }
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
     printf("Running the gaussian blur kernel (%d channel blur) took %f seconds to execute.\n", num_of_channels, cpu_time_used);
 
-    start = clock();
+    start = get_time();
     cudaMemcpy(output_img, d_output_img, size, cudaMemcpyDeviceToHost);
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
     printf("Copying the output image from GPU to CPU (%d channel blur) took %f seconds to execute.\n", num_of_channels, cpu_time_used);
 
-    start = clock();
+    start = get_time();
     cudaFree(d_filter);
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
     printf("Freeing GPU memory for the filter (%d channel blur) took %f seconds to execute.\n", num_of_channels, cpu_time_used);
 
-    start = clock();
+    start = get_time();
     cudaFree(d_input_img);
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
     printf("Freeing GPU memory for the input image (%d channel blur) took %f seconds to execute.\n", num_of_channels, cpu_time_used);
 
-    start = clock();
+    start = get_time();
     cudaFree(d_output_img);
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
     printf("Freeing GPU memory for the output image (%d channel blur) took %f seconds to execute.\n", num_of_channels, cpu_time_used);
 
     return 0;
@@ -383,7 +384,7 @@ void gaussian_blur_kernel(float *filter, unsigned char *input_img, unsigned char
                 // grid row and grid col are the row and col vals for the part of the img data that is being multiplied by the filter
                 grid_col = col + x - r;
                 grid_row = row + y - r;
-                // clamp the edges
+
                 if (grid_row < 0)   grid_row = 0;
                 if (grid_row > height-1)    grid_row = height - 1;
                 if (grid_col < 0)   grid_col = 0;
@@ -404,7 +405,6 @@ void gaussian_blur_kernel(float *filter, unsigned char *input_img, unsigned char
             }
         }
 
-        // index of the first color value of this thread's output pixel
         int outOffset = (row*width + col) * num_of_channels;
         if (num_of_channels == 3)
         {
@@ -438,41 +438,41 @@ int rgb_to_grayscale(unsigned char *input_img, unsigned char *output_img, int wi
     unsigned char *d_input_img, *d_output_img;
     int img_length = width*height;
     int size = 3 * img_length * sizeof(unsigned char);
-    clock_t start, end;
+    double start, end;
     double cpu_time_used;
 
-    start = clock();
+    start = get_time();
     cudaMalloc((void**)&d_input_img, size);
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
     printf("Allocating space on the GPU for the input image took %f seconds to execute.\n", cpu_time_used);
 
-    start = clock();
+    start = get_time();
     cudaMalloc((void**)&d_output_img, size/3);
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
     printf("Allocating space on the GPU for the output image took %f seconds to execute.\n", cpu_time_used);
 
-    start = clock();
+    start = get_time();
     cudaMemcpy(d_input_img, input_img, size, cudaMemcpyHostToDevice);
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
     printf("Copying the input image from CPU to GPU took %f seconds to execute.\n", cpu_time_used);
 
     dim3 block(16, 16);
     dim3 grid((width + block.x - 1) / block.x, (height + block.y - 1) / block.y);
 
-    // the first arg inside of <<<>>> specifies # of blocks in grid, second one specifies # of threads in a block
+
     rgb_to_grayscale_kernel<<<grid, block>>>(d_input_img, d_output_img, width, height);
     cudaError_t err = cudaGetLastError();   // catches a failed launch
     if (err != cudaSuccess) { fprintf(stderr, "Launch failed: %s\n", cudaGetErrorString(err)); return 1; }
     err = cudaDeviceSynchronize();          // catches errors while the kernel runs
     if (err != cudaSuccess) { fprintf(stderr, "Kernel failed: %s\n", cudaGetErrorString(err)); return 1; }
     
-    start = clock();
+    start = get_time();
     cudaMemcpy(output_img, d_output_img, size/3, cudaMemcpyDeviceToHost);
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
     printf("Copying the output image from GPU to CPU took %f seconds to execute.\n", cpu_time_used);
 
     //for (int i = 0; i < img_length; i += 1)
@@ -480,16 +480,16 @@ int rgb_to_grayscale(unsigned char *input_img, unsigned char *output_img, int wi
     //    output_img[i] = (unsigned char)(0.299f*input_img[(i*3)] + 0.587f*input_img[(i*3)+1] + 0.114f*input_img[(i*3)+2] + 0.5f);
     //}
 
-    start = clock();
+    start = get_time();
     cudaFree(d_input_img);
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
     printf("Freeing GPU memory for the input image took %f seconds to execute.\n", cpu_time_used);
 
-    start = clock();
+    start = get_time();
     cudaFree(d_output_img);
-    end = clock();
-    cpu_time_used = ((double)(end-start)) / CLOCKS_PER_SEC;
+    end = get_time();
+    cpu_time_used = end - start;
     printf("Freeing GPU memory for the output image took %f seconds to execute.\n", cpu_time_used);
 
     return 0;
@@ -536,51 +536,120 @@ int resize_bilinear(unsigned char *input_img, unsigned char *output_img, int src
         return 1;
     }
 
-    // for each output pixel, find where it lands in the input image, then blend the 4 nearest input pixels
-    float scale_x = (float)src_width / dst_width;
-    float scale_y = (float)src_height / dst_height;
-    int dst_row, dst_col, c, x0, x1, y0, y1;
-    float src_x, src_y, frac_x, frac_y, p00, p10, p01, p11, top, bottom, value;
 
-    for (dst_row = 0; dst_row < dst_height; dst_row++)
+    unsigned char *d_input_img, *d_output_img;
+    int input_img_length = src_width*src_height;
+    int input_size = num_of_channels * input_img_length * sizeof(unsigned char);
+    int output_img_length = dst_width*dst_height;
+    int output_size = num_of_channels * output_img_length * sizeof(unsigned char);
+    double start, end;
+    double cpu_time_used;
+
+    start = get_time();
+    cudaMalloc((void**)&d_input_img, input_size);
+    end = get_time();
+    cpu_time_used = end - start;
+    printf("Allocating space on the GPU for the input image (%d channel resize) took %f seconds to execute.\n", num_of_channels, cpu_time_used);
+
+    start = get_time();
+    cudaMalloc((void**)&d_output_img, output_size);
+    end = get_time();
+    cpu_time_used = end - start;
+    printf("Allocating space on the GPU for the output image (%d channel resize) took %f seconds to execute.\n", num_of_channels, cpu_time_used);
+
+    start = get_time();
+    cudaMemcpy(d_input_img, input_img, input_size, cudaMemcpyHostToDevice);
+    end = get_time();
+    cpu_time_used = end - start;
+    printf("Copying the input image from CPU to GPU (%d channel resize) took %f seconds to execute.\n", num_of_channels, cpu_time_used);
+
+
+    dim3 block(16, 16);
+    dim3 grid((dst_width + block.x - 1) / block.x, (dst_height + block.y - 1) / block.y);
+
+    start = get_time();
+    resize_bilinear_kernel<<<grid, block>>>(d_input_img, d_output_img, src_width, src_height, dst_width, dst_height, num_of_channels);
+    cudaError_t err = cudaGetLastError();
+    if (err != cudaSuccess) { fprintf(stderr, "Launch failed: %s\n", cudaGetErrorString(err)); return 1; }
+    err = cudaDeviceSynchronize();
+    if (err != cudaSuccess) { fprintf(stderr, "Kernel failed: %s\n", cudaGetErrorString(err)); return 1; }
+    end = get_time();
+    cpu_time_used = end - start;
+    printf("Running the resize kernel (%d channel resize) took %f seconds to execute.\n", num_of_channels, cpu_time_used);
+
+    start = get_time();
+    cudaMemcpy(output_img, d_output_img, output_size, cudaMemcpyDeviceToHost);
+    end = get_time();
+    cpu_time_used = end - start;
+    printf("Copying the output image from GPU to CPU (%d channel resize) took %f seconds to execute.\n", num_of_channels, cpu_time_used);
+
+    start = get_time();
+    cudaFree(d_input_img);
+    end = get_time();
+    cpu_time_used = end - start;
+    printf("Freeing GPU memory for the input image (%d channel resize) took %f seconds to execute.\n", num_of_channels, cpu_time_used);
+
+    start = get_time();
+    cudaFree(d_output_img);
+    end = get_time();
+    cpu_time_used = end - start;
+    printf("Freeing GPU memory for the output image (%d channel resize) took %f seconds to execute.\n", num_of_channels, cpu_time_used);
+
+    return 0;
+}
+
+
+__global__
+void resize_bilinear_kernel(unsigned char *input_img, unsigned char *output_img, int src_width, int src_height, int dst_width, int dst_height, int num_of_channels)
+{
+    int dst_col = blockIdx.x*blockDim.x + threadIdx.x;
+    int dst_row = blockIdx.y*blockDim.y + threadIdx.y;
+    if (dst_col < dst_width && dst_row < dst_height)
     {
-        // +0.5 / -0.5 aligns pixel centers (same convention as OpenCV)
+        float scale_x = (float)src_width / dst_width;
+        float scale_y = (float)src_height / dst_height;
+        int c, x0, x1, y0, y1;
+        float src_x, src_y, frac_x, frac_y, p00, p10, p01, p11, top, bottom, value;
+
         src_y = (dst_row + 0.5f) * scale_y - 0.5f;
-        y0 = (int)floorf(src_y); // floorf, not an int cast, because src_y can be negative
-        frac_y = src_y - y0;     // must be computed before y0 gets clamped
+        y0 = (int)floorf(src_y);
+        frac_y = src_y - y0;     
         y1 = y0 + 1;
-        // clamp the edges
+
         if (y0 < 0)   y0 = 0;
         if (y0 > src_height-1)   y0 = src_height - 1;
         if (y1 < 0)   y1 = 0;
         if (y1 > src_height-1)   y1 = src_height - 1;
 
-        for (dst_col = 0; dst_col < dst_width; dst_col++)
+        src_x = (dst_col + 0.5f) * scale_x - 0.5f;
+        x0 = (int)floorf(src_x);
+        frac_x = src_x - x0;
+        x1 = x0 + 1;
+
+        if (x0 < 0)   x0 = 0;
+        if (x0 > src_width-1)   x0 = src_width - 1;
+        if (x1 < 0)   x1 = 0;
+        if (x1 > src_width-1)   x1 = src_width - 1;
+
+        for (c = 0; c < num_of_channels; c++) // works for 1 and 3 channels
         {
-            src_x = (dst_col + 0.5f) * scale_x - 0.5f;
-            x0 = (int)floorf(src_x);
-            frac_x = src_x - x0;
-            x1 = x0 + 1;
-            // clamp the edges
-            if (x0 < 0)   x0 = 0;
-            if (x0 > src_width-1)   x0 = src_width - 1;
-            if (x1 < 0)   x1 = 0;
-            if (x1 > src_width-1)   x1 = src_width - 1;
+            p00 = input_img[(y0 * src_width + x0) * num_of_channels + c];
+            p10 = input_img[(y0 * src_width + x1) * num_of_channels + c];
+            p01 = input_img[(y1 * src_width + x0) * num_of_channels + c];
+            p11 = input_img[(y1 * src_width + x1) * num_of_channels + c];
 
-            for (c = 0; c < num_of_channels; c++) // works for both 1 and 3 channels
-            {
-                p00 = input_img[(y0 * src_width + x0) * num_of_channels + c];
-                p10 = input_img[(y0 * src_width + x1) * num_of_channels + c];
-                p01 = input_img[(y1 * src_width + x0) * num_of_channels + c];
-                p11 = input_img[(y1 * src_width + x1) * num_of_channels + c];
+            top = p00 * (1.0f - frac_x) + p10 * frac_x;
+            bottom = p01 * (1.0f - frac_x) + p11 * frac_x;
+            value = top * (1.0f - frac_y) + bottom * frac_y;
 
-                top = p00 * (1.0f - frac_x) + p10 * frac_x;
-                bottom = p01 * (1.0f - frac_x) + p11 * frac_x;
-                value = top * (1.0f - frac_y) + bottom * frac_y;
-
-                output_img[(dst_row * dst_width + dst_col) * num_of_channels + c] = (unsigned char)(value + 0.5f);
-            }
+            output_img[(dst_row * dst_width + dst_col) * num_of_channels + c] = (unsigned char)(value + 0.5f);
         }
     }
-    return 0;
+}
+
+
+
+double get_time()
+{
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
