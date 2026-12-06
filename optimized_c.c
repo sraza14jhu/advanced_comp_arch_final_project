@@ -11,6 +11,10 @@
 
 #define MAX_K 15
 
+int use_tiling = 0;
+int tile_w = 64;
+int tile_h = 64;
+
 int build_filter(float *kernel, int blur_diameter, float sigma);
 int gaussian_blur(float *filter, unsigned char *input_img, unsigned char *output_img, int width, int height, int blur_diameter, int num_of_channels);
 int rgb_to_grayscale(unsigned char *input_img, unsigned char *output_img, int width, int height);
@@ -18,9 +22,18 @@ int resize_bilinear(unsigned char *input_img, unsigned char *output_img, int src
 int sobel_edge_filter(unsigned char *input_img, unsigned char *output_img, int width, int height);
 double get_time();
 
-int main()
+int main(int argc, char **argv)
 {
+    if (argc > 1) use_tiling = atoi(argv[1]);
+    if (argc > 2) tile_w = atoi(argv[2]);
+    if (argc > 3) tile_h = atoi(argv[3]);
+    if ((use_tiling != 0 && use_tiling != 1) || tile_w < 1 || tile_h < 1)
+    {
+        fprintf(stderr, "Usage: %s [use_tiling (0 or 1)] [tile_w] [tile_h]\n", argv[0]);
+        return 1;
+    }
     printf("Running with %d threads.\n", omp_get_max_threads());
+    printf("Tiling %d, tile size %d x %d\n", use_tiling, tile_w, tile_h);
     int x,y,n,k;
     float filter[MAX_K * MAX_K];
 
@@ -317,6 +330,140 @@ int gaussian_blur(float *filter, unsigned char *input_img, unsigned char *output
     int grid_row, grid_col, i, col, row, j, x, y, idx;
     float output_pixel_r, output_pixel_g, output_pixel_b, output_pixel;
     int img_length = width*height*num_of_channels;
+    int tiles_x, tiles_y, num_tiles, t, row_start, row_end, col_start, col_end;
+    if (use_tiling)
+    {
+        tiles_x = (width + tile_w - 1) / tile_w;
+        tiles_y = (height + tile_h - 1) / tile_h;
+        num_tiles = tiles_x * tiles_y;
+        if (num_of_channels == 3)
+        {
+            #pragma omp parallel for private(grid_row, grid_col, col, row, j, x, y, idx, output_pixel_r, output_pixel_g, output_pixel_b, i, row_start, row_end, col_start, col_end)
+            for (t = 0; t < num_tiles; t++)
+            {
+                row_start = (t / tiles_x) * tile_h;
+                row_end = row_start + tile_h;
+                if (row_end > height)   row_end = height;
+                col_start = (t % tiles_x) * tile_w;
+                col_end = col_start + tile_w;
+                if (col_end > width)    col_end = width;
+                for (row = row_start; row < row_end; row++)
+                {
+                    for (col = col_start; col < col_end; col++)
+                    {
+                        output_pixel_r = 0;
+                        output_pixel_g = 0;
+                        output_pixel_b = 0;
+                        j = 0;
+
+                        if (row >= r && row < height - r && col >= r && col < width - r)
+                        {
+                            for (y = 0; y <= 2*r; y++)
+                            {
+                                for (x = 0; x <= 2*r; x++)
+                                {
+                                    grid_col = col + x - r;
+                                    grid_row = row + y - r;
+
+                                    idx = (width * grid_row) + grid_col;
+                                    output_pixel_r += filter[j]*input_img[idx*3];
+                                    output_pixel_g += filter[j]*input_img[idx*3 + 1];
+                                    output_pixel_b += filter[j]*input_img[idx*3 + 2];
+                                    j++;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            for (y = 0; y <= 2*r; y++)
+                            {
+                                for (x = 0; x <= 2*r; x++)
+                                {
+                                    grid_col = col + x - r;
+                                    grid_row = row + y - r;
+
+                                    if (grid_row < 0)   grid_row = 0;
+                                    if (grid_row > height-1)    grid_row = height - 1;
+                                    if (grid_col < 0)   grid_col = 0;
+                                    if (grid_col > width-1)     grid_col = width - 1;
+
+                                    idx = (width * grid_row) + grid_col;
+                                    output_pixel_r += filter[j]*input_img[idx*3];
+                                    output_pixel_g += filter[j]*input_img[idx*3 + 1];
+                                    output_pixel_b += filter[j]*input_img[idx*3 + 2];
+                                    j++;
+                                }
+                            }
+                        }
+                        i = (row * width + col) * 3;
+                        output_img[i] = (unsigned char)(output_pixel_r + 0.5f);
+                        output_img[i + 1] = (unsigned char)(output_pixel_g + 0.5f);
+                        output_img[i + 2] = (unsigned char)(output_pixel_b + 0.5f);
+                    }
+                }
+            }
+        }
+        else
+        {
+            #pragma omp parallel for private(grid_row, grid_col, col, row, j, x, y, idx, output_pixel, i, row_start, row_end, col_start, col_end)
+            for (t = 0; t < num_tiles; t++)
+            {
+                row_start = (t / tiles_x) * tile_h;
+                row_end = row_start + tile_h;
+                if (row_end > height)   row_end = height;
+                col_start = (t % tiles_x) * tile_w;
+                col_end = col_start + tile_w;
+                if (col_end > width)    col_end = width;
+                for (row = row_start; row < row_end; row++)
+                {
+                    for (col = col_start; col < col_end; col++)
+                    {
+                        output_pixel = 0;
+                        j = 0;
+
+                        if (row >= r && row < height - r && col >= r && col < width - r)
+                        {
+                            for (y = 0; y <= 2*r; y++)
+                            {
+                                for (x = 0; x <= 2*r; x++)
+                                {
+                                    grid_col = col + x - r;
+                                    grid_row = row + y - r;
+
+                                    idx = (width * grid_row) + grid_col;
+                                    output_pixel += filter[j]*input_img[idx];
+                                    j++;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            for (y = 0; y <= 2*r; y++)
+                            {
+                                for (x = 0; x <= 2*r; x++)
+                                {
+                                    grid_col = col + x - r;
+                                    grid_row = row + y - r;
+
+                                    if (grid_row < 0)   grid_row = 0;
+                                    if (grid_row > height-1)    grid_row = height - 1;
+                                    if (grid_col < 0)   grid_col = 0;
+                                    if (grid_col > width-1)     grid_col = width - 1;
+
+                                    idx = (width * grid_row) + grid_col;
+                                    output_pixel += filter[j]*input_img[idx];
+                                    j++;
+                                }
+                            }
+                        }
+                        i = row * width + col;
+                        output_img[i] = (unsigned char)(output_pixel + 0.5f);
+                    }
+                }
+            }
+        }
+        return 0;
+    }
     if (num_of_channels == 3)
     {
         #pragma omp parallel for private(grid_row, grid_col, col, row, j, x, y, idx, output_pixel_r, output_pixel_g, output_pixel_b)
@@ -545,6 +692,76 @@ int sobel_edge_filter(unsigned char *input_img, unsigned char *output_img, int w
     int grid_row, grid_col, row, col, j, x, y, idx;
     int gradient_x, gradient_y;
     float magnitude;
+    int tiles_x, tiles_y, num_tiles, t, row_start, row_end, col_start, col_end;
+
+    if (use_tiling)
+    {
+        tiles_x = (width + tile_w - 1) / tile_w;
+        tiles_y = (height + tile_h - 1) / tile_h;
+        num_tiles = tiles_x * tiles_y;
+        #pragma omp parallel for private(grid_row, grid_col, col, row, j, x, y, idx, gradient_x, gradient_y, magnitude, row_start, row_end, col_start, col_end)
+        for (t = 0; t < num_tiles; t++)
+        {
+            row_start = (t / tiles_x) * tile_h;
+            row_end = row_start + tile_h;
+            if (row_end > height)   row_end = height;
+            col_start = (t % tiles_x) * tile_w;
+            col_end = col_start + tile_w;
+            if (col_end > width)    col_end = width;
+            for (row = row_start; row < row_end; row++)
+            {
+                for (col = col_start; col < col_end; col++)
+                {
+                    j = 0;
+                    gradient_x = 0;
+                    gradient_y = 0;
+
+                    if (row >= 1 && row < height - 1 && col >= 1 && col < width - 1)
+                    {
+                        for (y = 0; y <= 2; y++)
+                        {
+                            for (x = 0; x <= 2; x++)
+                            {
+                                grid_col = col + x - 1;
+                                grid_row = row + y - 1;
+
+                                idx = (width * grid_row) + grid_col;
+                                gradient_x += sobel_x[j]*input_img[idx];
+                                gradient_y += sobel_y[j]*input_img[idx];
+                                j++;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        for (y = 0; y <= 2; y++)
+                        {
+                            for (x = 0; x <= 2; x++)
+                            {
+                                grid_col = col + x - 1;
+                                grid_row = row + y - 1;
+
+                                if (grid_row < 0)   grid_row = 0;
+                                if (grid_row > height-1)    grid_row = height - 1;
+                                if (grid_col < 0)   grid_col = 0;
+                                if (grid_col > width-1)     grid_col = width - 1;
+
+                                idx = (width * grid_row) + grid_col;
+                                gradient_x += sobel_x[j]*input_img[idx];
+                                gradient_y += sobel_y[j]*input_img[idx];
+                                j++;
+                            }
+                        }
+                    }
+
+                    magnitude = sqrtf((float)(gradient_x*gradient_x + gradient_y*gradient_y));
+                    if (magnitude > 255.0f)   magnitude = 255.0f;
+                    output_img[row*width + col] = (unsigned char)(magnitude + 0.5f);
+                }
+            }
+        }
+        return 0;
+    }
 
     #pragma omp parallel for private(grid_row, grid_col, col, j, x, y, idx, gradient_x, gradient_y, magnitude)
     for (row = 0; row < height; row++)
